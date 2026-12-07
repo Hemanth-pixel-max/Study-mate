@@ -1,57 +1,75 @@
+
 package com.example.studymate
 
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import java.time.LocalDate
-import java.time.temporal.ChronoUnit
 
-// ---------------- COLORS ----------------
+import android.Manifest
+import android.app.TimePickerDialog
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
 
-private val Navy = Color(0xFF273469)
-private val Lavender = Color(0xFFECEBFF)
-private val PaleBlue = Color(0xFFEAF3FF)
-private val Background = Color(0xFFF7F8FC)
-private val TextDark = Color(0xFF20243A)
-private val Green = Color(0xFF269B72)
-private val Orange = Color(0xFFD58A32)
+import android.app.AlarmManager
+import android.app.PendingIntent
+import android.content.Intent
+import java.util.Calendar
 
-// ---------------- DATA ----------------
+// ============================================================
+// STUDYMATE - SPRINT 4
+// SQLite database + task management
+// ============================================================
 
-data class Module(
-    val name: String,
-    val shortName: String,
-    val day: String,
-    val colour: Color
-)
+private val Navy = Color(0xFF172C55)
+private val Lavender = Color(0xFFE8DFFF)
+private val Background = Color(0xFFF5F7FC)
+private val Green = Color(0xFF55A987)
+private val TextDark = Color(0xFF25334A)
+private val TextMuted = Color(0xFF7B8798)
+private val White = Color.White
+
+// ============================================================
+// DATA MODEL
+// ============================================================
 
 data class StudyTask(
-    val id: Int,
+    val id: Int = 0,
     val title: String,
+    val module: String,
+    val sprint: String,
     val completed: Boolean = false
 )
 
 private val modules = listOf(
-    Module("Mobile App Development", "MAD", "Monday", Navy),
-    Module("Artificial Intelligence", "AI", "Tuesday", Color(0xFF7952A5)),
-    Module("Big Data", "BD", "Thursday", Color(0xFF237A65))
+    "Mobile App Development",
+    "Artificial Intelligence",
+    "Big Data"
 )
 
-private val sprintNames = listOf(
+private val sprints = listOf(
     "Planning and Requirements",
     "UI Design and Preparation",
     "Development and Implementation",
@@ -59,1346 +77,899 @@ private val sprintNames = listOf(
     "Testing and Evaluation"
 )
 
-private fun sprintKey(module: Module, sprint: Int) =
-    "${module.shortName}-$sprint"
+// ============================================================
+// SQLITE DATABASE
+// ============================================================
 
-// ---------------- MAIN ACTIVITY ----------------
+class StudyMateDatabase(context: Context) :
+    SQLiteOpenHelper(context, "StudyMateDatabase.db", null, 1) {
+
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE tasks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                module TEXT NOT NULL,
+                sprint TEXT NOT NULL,
+                completed INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
+    }
+
+    override fun onUpgrade(
+        db: SQLiteDatabase,
+        oldVersion: Int,
+        newVersion: Int
+    ) {
+        // Future database upgrades can be handled here.
+    }
+
+    fun getTasks(): List<StudyTask> {
+        val tasks = mutableListOf<StudyTask>()
+
+        val cursor = readableDatabase.rawQuery(
+            "SELECT id, title, module, sprint, completed FROM tasks ORDER BY id DESC",
+            null
+        )
+
+        cursor.use {
+            while (it.moveToNext()) {
+                tasks.add(
+                    StudyTask(
+                        id = it.getInt(0),
+                        title = it.getString(1),
+                        module = it.getString(2),
+                        sprint = it.getString(3),
+                        completed = it.getInt(4) == 1
+                    )
+                )
+            }
+        }
+
+        return tasks
+    }
+
+    fun addTask(task: StudyTask) {
+        val values = ContentValues().apply {
+            put("title", task.title)
+            put("module", task.module)
+            put("sprint", task.sprint)
+            put("completed", if (task.completed) 1 else 0)
+        }
+
+        writableDatabase.insert("tasks", null, values)
+    }
+
+    fun updateTask(task: StudyTask) {
+        val values = ContentValues().apply {
+            put("title", task.title)
+            put("module", task.module)
+            put("sprint", task.sprint)
+            put("completed", if (task.completed) 1 else 0)
+        }
+
+        writableDatabase.update(
+            "tasks",
+            values,
+            "id = ?",
+            arrayOf(task.id.toString())
+        )
+    }
+
+    fun deleteTask(taskId: Int) {
+        writableDatabase.delete(
+            "tasks",
+            "id = ?",
+            arrayOf(taskId.toString())
+        )
+    }
+}
+
+// ============================================================
+// MAIN ACTIVITY
+// ============================================================
 
 class MainActivity : ComponentActivity() {
+
+    private lateinit var database: StudyMateDatabase
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        database = StudyMateDatabase(this)
+
         setContent {
-            MaterialTheme {
-                StudyMateApp()
-            }
+            StudyMateApp(database)
         }
+    }
+
+    override fun onDestroy() {
+        database.close()
+        super.onDestroy()
     }
 }
 
-// ---------------- APP ----------------
+// ============================================================
+// APP
+// ============================================================
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun StudyMateApp() {
+fun StudyMateApp(database: StudyMateDatabase) {
+    val context = LocalContext.current
 
-    var currentTab by remember { mutableStateOf("Home") }
-    var selectedModule by remember { mutableStateOf<Module?>(null) }
-    var selectedSprint by remember { mutableIntStateOf(1) }
+    val notificationPermissionLauncher =
+        rememberLauncherForActivityResult(
+            ActivityResultContracts.RequestPermission()
+        ) { granted ->
+            if (granted) {
+                showStudyTimePicker(context)
+            }
+        }
+    var selectedTab by remember { mutableStateOf(0) }
+    var tasks by remember { mutableStateOf(database.getTasks()) }
 
-    val taskLists = remember {
-        mutableStateMapOf<String, MutableList<StudyTask>>().apply {
-            modules.forEach { module ->
-                for (sprint in 1..5) {
-                    put(
-                        sprintKey(module, sprint),
-                        mutableStateListOf(
-                            StudyTask(1, "Define sprint objectives"),
-                            StudyTask(2, "Complete planned activities"),
-                            StudyTask(3, "Test and review the work"),
-                            StudyTask(4, "Prepare progress update")
-                        )
+    var showTaskDialog by remember { mutableStateOf(false) }
+    var editingTask by remember { mutableStateOf<StudyTask?>(null) }
+    var deletingTask by remember { mutableStateOf<StudyTask?>(null) }
+
+    fun refreshTasks() {
+        tasks = database.getTasks()
+    }
+
+    fun saveTask(task: StudyTask) {
+        if (task.id == 0) {
+            database.addTask(task)
+        } else {
+            database.updateTask(task)
+        }
+        refreshTasks()
+    }
+
+    fun toggleTask(task: StudyTask) {
+        database.updateTask(task.copy(completed = !task.completed))
+        refreshTasks()
+    }
+
+    fun deleteTask(task: StudyTask) {
+        database.deleteTask(task.id)
+        refreshTasks()
+    }
+
+    MaterialTheme(
+        colorScheme = lightColorScheme(
+            primary = Navy,
+            secondary = Lavender,
+            background = Background,
+            surface = White
+        )
+    ) {
+        Scaffold(
+            containerColor = Background,
+
+            floatingActionButton = {
+                FloatingActionButton(
+                    onClick = {
+                        if (Build.VERSION.SDK_INT >= 33) {
+                            if (ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.POST_NOTIFICATIONS
+                                ) == PackageManager.PERMISSION_GRANTED
+                            ) {
+                                showStudyTimePicker(context)
+                            } else {
+                                notificationPermissionLauncher.launch(
+                                    Manifest.permission.POST_NOTIFICATIONS
+                                )
+                            }
+                        } else {
+                            showStudyTimePicker(context)
+                        }
+                    },
+                    containerColor = Navy,
+                    contentColor = White
+                ) {
+                    Icon(
+                        Icons.Default.Notifications,
+                        contentDescription = "Set study reminder"
+                    )
+                }
+            },
+            bottomBar = {
+                NavigationBar(containerColor = White) {
+                    NavigationBarItem(
+                        selected = selectedTab == 0,
+                        onClick = { selectedTab = 0 },
+                        icon = { Icon(Icons.Default.Home, null) },
+                        label = { Text("Home") }
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 1,
+                        onClick = { selectedTab = 1 },
+                        icon = { Icon(Icons.Default.Book, null) },
+                        label = { Text("Modules") }
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 2,
+                        onClick = { selectedTab = 2 },
+                        icon = { Icon(Icons.Default.CalendarToday, null) },
+                        label = { Text("Calendar") }
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 3,
+                        onClick = { selectedTab = 3 },
+                        icon = { Icon(Icons.Default.BarChart, null) },
+                        label = { Text("Progress") }
                     )
                 }
             }
-        }
-    }
+        ) { padding ->
 
-    var nextTaskId by remember { mutableIntStateOf(5) }
-    var showAddTask by remember { mutableStateOf(false) }
-    var newTaskName by remember { mutableStateOf("") }
-
-    val allTasks = taskLists.values.flatten()
-    val completedTasks = allTasks.count { it.completed }
-    val totalTasks = allTasks.size
-
-    val progress = if (totalTasks == 0) 0f
-    else completedTasks.toFloat() / totalTasks
-
-    val selectedKey = selectedModule?.let {
-        sprintKey(it, selectedSprint)
-    }
-
-    Scaffold(
-        containerColor = Background,
-        bottomBar = {
-            NavigationBar(
-                containerColor = Color.White
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
             ) {
-                listOf("Home", "Modules", "Calendar", "Progress")
-                    .forEach { tab ->
+                when (selectedTab) {
 
-                        NavigationBarItem(
-                            selected = currentTab == tab,
-                            onClick = {
-                                currentTab = tab
-                                selectedModule = null
-                            },
-                            icon = {
-                                Text(
-                                    when (tab) {
-                                        "Home" -> "⌂"
-                                        "Modules" -> "▤"
-                                        "Calendar" -> "▦"
-                                        else -> "◔"
-                                    },
-                                    fontSize = 22.sp
-                                )
-                            },
-                            label = {
-                                Text(tab, fontSize = 11.sp)
-                            }
-                        )
-                    }
-            }
-        }
-    ) { padding ->
+                    0 -> HomeScreen(
+                        tasks = tasks,
+                        onToggle = { toggleTask(it) },
+                        onAdd = {
+                            editingTask = null
+                            showTaskDialog = true
+                        },
+                        onEdit = {
+                            editingTask = it
+                            showTaskDialog = true
+                        },
+                        onDelete = { deletingTask = it }
+                    )
 
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-        ) {
+                    1 -> ModulesScreen(
+                        tasks = tasks,
+                        onToggle = { toggleTask(it) },
+                        onAdd = {
+                            editingTask = null
+                            showTaskDialog = true
+                        },
+                        onEdit = {
+                            editingTask = it
+                            showTaskDialog = true
+                        },
+                        onDelete = { deletingTask = it }
+                    )
 
-            when (currentTab) {
+                    2 -> CalendarScreen(tasks = tasks)
 
-                "Home" -> HomeScreen(
-                    completed = completedTasks,
-                    total = totalTasks,
-                    progress = progress,
-                    onModules = {
-                        currentTab = "Modules"
-                    }
-                )
-
-                "Modules" -> {
-
-                    if (selectedModule == null) {
-
-                        ModulesScreen(
-                            taskLists = taskLists,
-                            onSelect = {
-                                selectedModule = it
-                                selectedSprint = 1
-                            }
-                        )
-
-                    } else {
-
-                        val module = selectedModule!!
-                        val currentTasks = taskLists[selectedKey]
-                            ?: mutableListOf()
-
-                        SprintScreen(
-                            module = module,
-                            selectedSprint = selectedSprint,
-                            tasks = currentTasks,
-
-                            onBack = {
-                                selectedModule = null
-                            },
-
-                            onSelectSprint = {
-                                selectedSprint = it
-                            },
-
-                            onAddTask = {
-                                showAddTask = true
-                            },
-
-                            onToggleTask = { task ->
-
-                                val index = currentTasks.indexOfFirst {
-                                    it.id == task.id
-                                }
-
-                                if (index >= 0) {
-                                    currentTasks[index] =
-                                        task.copy(
-                                            completed = !task.completed
-                                        )
-                                }
-                            }
-                        )
-                    }
+                    3 -> ProgressScreen(tasks = tasks)
                 }
-
-                "Calendar" -> CalendarScreen()
-
-                "Progress" -> ProgressScreen(
-                    completed = completedTasks,
-                    total = totalTasks,
-                    progress = progress,
-                    taskLists = taskLists
-                )
             }
         }
-    }
 
-    // ADD TASK DIALOG
+        if (showTaskDialog) {
+            TaskDialog(
+                existingTask = editingTask,
+                onDismiss = { showTaskDialog = false },
+                onSave = {
+                    saveTask(it)
+                    showTaskDialog = false
+                }
+            )
+        }
 
-    if (showAddTask && selectedModule != null) {
-
-        AlertDialog(
-            onDismissRequest = {
-                showAddTask = false
-                newTaskName = ""
-            },
-
-            title = {
-                Text("Add a new task")
-            },
-
-            text = {
-                OutlinedTextField(
-                    value = newTaskName,
-                    onValueChange = {
-                        newTaskName = it
-                    },
-                    label = {
-                        Text("Task name")
-                    },
-                    singleLine = true
-                )
-            },
-
-            confirmButton = {
-                TextButton(
-                    onClick = {
-
-                        val title = newTaskName.trim()
-
-                        if (title.isNotEmpty() && selectedKey != null) {
-
-                            taskLists[selectedKey]?.add(
-                                StudyTask(
-                                    nextTaskId++,
-                                    title
-                                )
-                            )
+        deletingTask?.let { task ->
+            AlertDialog(
+                onDismissRequest = { deletingTask = null },
+                title = { Text("Delete task?") },
+                text = { Text("Are you sure you want to delete '${task.title}'?") },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            deleteTask(task)
+                            deletingTask = null
                         }
-
-                        newTaskName = ""
-                        showAddTask = false
+                    ) {
+                        Text("Delete", color = Color.Red)
                     }
-                ) {
-                    Text("Add")
-                }
-            },
-
-            dismissButton = {
-                TextButton(
-                    onClick = {
-                        showAddTask = false
-                        newTaskName = ""
+                },
+                dismissButton = {
+                    TextButton(onClick = { deletingTask = null }) {
+                        Text("Cancel")
                     }
-                ) {
-                    Text("Cancel")
                 }
-            }
-        )
+            )
+        }
     }
 }
 
-// ---------------- TITLE ----------------
-
-@Composable
-fun ScreenTitle(
-    title: String,
-    subtitle: String
-) {
-    Column(
-        modifier = Modifier.padding(bottom = 20.dp)
-    ) {
-        Text(
-            title,
-            fontSize = 27.sp,
-            fontWeight = FontWeight.Bold,
-            color = Navy
-        )
-
-        Spacer(modifier = Modifier.height(5.dp))
-
-        Text(
-            subtitle,
-            fontSize = 13.sp,
-            color = Color.Gray
-        )
-    }
-}
-
-// ---------------- DASHBOARD ----------------
+// ============================================================
+// HOME SCREEN
+// ============================================================
 
 @Composable
 fun HomeScreen(
-    completed: Int,
-    total: Int,
-    progress: Float,
-    onModules: () -> Unit
+    tasks: List<StudyTask>,
+    onToggle: (StudyTask) -> Unit,
+    onAdd: () -> Unit,
+    onEdit: (StudyTask) -> Unit,
+    onDelete: (StudyTask) -> Unit
 ) {
+    val completed = tasks.count { it.completed }
+    val pending = tasks.count { !it.completed }
 
-    val today = LocalDate.now()
-    val semesterStart = LocalDate.of(2026, 10, 15)
-    val deadline = LocalDate.of(2027, 1, 12)
-
-    val week = if (today.isBefore(semesterStart)) {
-        0
-    } else {
-        (ChronoUnit.DAYS.between(
-            semesterStart,
-            today
-        ) / 7).toInt() + 1
-    }
-
-    val daysLeft = ChronoUnit.DAYS.between(today, deadline)
-
-    Column(
+    LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(20.dp)
+            .background(Background),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-
-        ScreenTitle(
-            "StudyMate",
-            "Your semester. Your sprints. Your success."
-        )
-
-        // SEMESTER CARD
-
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(22.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = Navy
+        item {
+            Text(
+                "StudyMate",
+                fontSize = 28.sp,
+                color = Navy,
+                style = MaterialTheme.typography.headlineMedium
             )
-        ) {
-            Column(
-                modifier = Modifier.padding(22.dp)
-            ) {
-
-                Text(
-                    "MASTER'S – SEMESTER 2",
-                    color = Color.White.copy(alpha = 0.8f),
-                    fontSize = 12.sp
-                )
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                Text(
-                    if (week == 0) "Semester not started"
-                    else "Academic Week $week",
-                    fontSize = 25.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White
-                )
-
-                Text(
-                    today.toString(),
-                    color = Color.White.copy(alpha = 0.8f)
-                )
-
-                Text(
-                    "Semester started: 15 October 2026",
-                    color = Color.White.copy(alpha = 0.8f),
-                    fontSize = 12.sp
-                )
-            }
+            Text("Your personal study planner", color = TextMuted)
         }
 
-        Spacer(modifier = Modifier.height(18.dp))
-
-        // PROGRESS CARD
-
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = Lavender
-            )
-        ) {
-            Column(
-                modifier = Modifier.padding(18.dp)
-            ) {
-
-                Text(
-                    "Your Semester Progress",
-                    color = Navy,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 18.sp
-                )
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                Text(
-                    "$completed of $total tasks completed",
-                    color = Navy
-                )
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                LinearProgressIndicator(
-                    progress = progress,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(9.dp),
-                    color = Navy,
-                    trackColor = Color.White
-                )
-
-                Text(
-                    "${(progress * 100).toInt()}% completed",
-                    color = Navy,
-                    modifier = Modifier.padding(top = 8.dp)
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(18.dp))
-
-        // TASKS
-
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(18.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = PaleBlue
-            )
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp)
-            ) {
-
-                Text(
-                    if (completed == total && total > 0)
-                        "Great work!"
-                    else
-                        "Tasks waiting for you",
-                    fontWeight = FontWeight.Bold,
-                    color = Navy
-                )
-
-                Text(
-                    if (completed == total && total > 0)
-                        "You have completed all your current tasks."
-                    else
-                        "You have ${total - completed} unfinished tasks. Keep making progress.",
-                    color = TextDark
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(20.dp))
-
-        Text(
-            "Your Modules",
-            fontSize = 20.sp,
-            fontWeight = FontWeight.Bold,
-            color = TextDark
-        )
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        modules.forEach { module ->
-
+        item {
             Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 10.dp)
-                    .clickable { onModules() },
-                shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = Color.White
-                )
+                colors = CardDefaults.cardColors(containerColor = Navy),
+                shape = RoundedCornerShape(20.dp)
             ) {
-
-                Row(
-                    modifier = Modifier.padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-
-                    Box(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .background(
-                                module.colour.copy(alpha = 0.12f),
-                                RoundedCornerShape(13.dp)
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            module.shortName,
-                            fontWeight = FontWeight.Bold,
-                            color = module.colour
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.width(12.dp))
-
-                    Column(
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text(
-                            module.name,
-                            fontWeight = FontWeight.Bold,
-                            color = TextDark
-                        )
-
-                        Text(
-                            "${module.day} – Class and lab",
-                            fontSize = 12.sp,
-                            color = Color.Gray
-                        )
-
-                        Text(
-                            "5 coursework sprints",
-                            fontSize = 12.sp,
-                            color = Navy
-                        )
-                    }
-
+                    Text("Welcome back!", color = White, fontSize = 20.sp)
                     Text(
-                        "›",
-                        fontSize = 26.sp,
-                        color = Navy
+                        "Stay organised and keep moving towards your goals.",
+                        color = White
+                    )
+                    Text("$completed tasks completed", color = White)
+
+                    LinearProgressIndicator(
+                        progress = {
+                            if (tasks.isEmpty()) 0f
+                            else completed.toFloat() / tasks.size
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = Green,
+                        trackColor = Color.LightGray
                     )
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
-
-        // DEADLINE CARD
-
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(
-                containerColor = PaleBlue
-            ),
-            shape = RoundedCornerShape(18.dp)
-        ) {
-            Column(
-                modifier = Modifier.padding(18.dp)
-            ) {
-
-                Text(
-                    "MAD Submission Deadline",
-                    fontWeight = FontWeight.Bold,
-                    color = Navy
-                )
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                Text(
-                    "12 January 2027 – 4:00 PM",
-                    color = TextDark
-                )
-
-                Text(
-                    when {
-                        daysLeft > 0 -> "$daysLeft days remaining"
-                        daysLeft == 0L -> "Submission date is today"
-                        else -> "Submission date has passed"
-                    },
-                    fontWeight = FontWeight.Bold,
-                    color = Orange
-                )
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                SummaryCard("Total Tasks", tasks.size.toString(), Modifier.weight(1f))
+                SummaryCard("Completed", completed.toString(), Modifier.weight(1f))
+                SummaryCard("Pending", pending.toString(), Modifier.weight(1f))
             }
         }
 
-        Spacer(modifier = Modifier.height(15.dp))
+        item {
+            Text("My Modules", style = MaterialTheme.typography.titleMedium, color = Navy)
+        }
 
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(
-                containerColor = Lavender
-            ),
-            shape = RoundedCornerShape(18.dp)
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp)
+        items(modules) { module ->
+            val moduleTasks = tasks.filter { it.module == module }
+            val moduleCompleted = moduleTasks.count { it.completed }
+
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = White),
+                shape = RoundedCornerShape(16.dp)
             ) {
-                Text(
-                    "Professor Progress Updates",
-                    fontWeight = FontWeight.Bold,
-                    color = Navy
-                )
-
-                Text(
-                    "Prepare your progress for your module's lab during Weeks 7–12.",
-                    color = TextDark,
-                    fontSize = 13.sp
-                )
+                Column(Modifier.padding(14.dp)) {
+                    Text(module, color = Navy, style = MaterialTheme.typography.titleSmall)
+                    Spacer(Modifier.height(5.dp))
+                    Text(
+                        "$moduleCompleted of ${moduleTasks.size} tasks completed",
+                        color = TextMuted,
+                        fontSize = 12.sp
+                    )
+                    LinearProgressIndicator(
+                        progress = {
+                            if (moduleTasks.isEmpty()) 0f
+                            else moduleCompleted.toFloat() / moduleTasks.size
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = Green
+                    )
+                }
             }
+        }
+
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("My Tasks", style = MaterialTheme.typography.titleMedium, color = Navy)
+                Button(onClick = onAdd) {
+                    Icon(Icons.Default.Add, contentDescription = null)
+                    Text(" Add Task")
+                }
+            }
+        }
+
+        if (tasks.isEmpty()) {
+            item {
+                Text("No tasks yet. Tap Add Task to get started.", color = TextMuted)
+            }
+        }
+
+        items(tasks, key = { it.id }) { task ->
+            TaskCard(
+                task = task,
+                onToggle = { onToggle(task) },
+                onEdit = { onEdit(task) },
+                onDelete = { onDelete(task) }
+            )
         }
     }
 }
 
-// ---------------- MODULES ----------------
+// ============================================================
+// MODULES SCREEN
+// ============================================================
 
 @Composable
 fun ModulesScreen(
-    taskLists: Map<String, List<StudyTask>>,
-    onSelect: (Module) -> Unit
+    tasks: List<StudyTask>,
+    onToggle: (StudyTask) -> Unit,
+    onAdd: () -> Unit,
+    onEdit: (StudyTask) -> Unit,
+    onDelete: (StudyTask) -> Unit
 ) {
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(20.dp)
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().background(Background),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-
-        ScreenTitle(
-            "My Modules",
-            "Select a module to view its five coursework sprints."
-        )
+        item {
+            Text("My Modules", fontSize = 26.sp, color = Navy)
+        }
 
         modules.forEach { module ->
+            val moduleTasks = tasks.filter { it.module == module }
 
-            val moduleTasks = (1..5).flatMap { sprint ->
-                taskLists[sprintKey(module, sprint)]
-                    ?: emptyList()
-            }
-
-            val moduleCompleted = moduleTasks.count {
-                it.completed
-            }
-
-            val moduleProgress = if (moduleTasks.isEmpty()) 0f
-            else moduleCompleted.toFloat() / moduleTasks.size
-
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 15.dp)
-                    .clickable {
-                        onSelect(module)
-                    },
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = Color.White
-                )
-            ) {
-
-                Column(
-                    modifier = Modifier.padding(18.dp)
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = White),
+                    shape = RoundedCornerShape(16.dp)
                 ) {
-
-                    Text(
-                        module.shortName,
-                        fontSize = 25.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = module.colour
-                    )
-
-                    Text(
-                        module.name,
-                        fontWeight = FontWeight.Bold,
-                        color = TextDark
-                    )
-
-                    Text(
-                        "${module.day} class and lab",
-                        color = Color.Gray,
-                        fontSize = 12.sp
-                    )
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    Text(
-                        "$moduleCompleted of ${moduleTasks.size} tasks completed",
-                        color = Navy,
-                        fontSize = 13.sp
-                    )
-
-                    LinearProgressIndicator(
-                        progress = moduleProgress,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(7.dp),
-                        color = module.colour,
-                        trackColor = Lavender
-                    )
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    Text(
-                        "COURSEWORK SPRINTS",
-                        color = Navy,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        (1..5).forEach { sprint ->
-
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .background(
-                                        module.colour.copy(alpha = 0.12f),
-                                        RoundedCornerShape(9.dp)
-                                    )
-                                    .padding(vertical = 10.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    "S$sprint",
-                                    color = module.colour,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 12.sp
-                                )
-                            }
-                        }
+                    Column(Modifier.padding(14.dp)) {
+                        Text(module, color = Navy, style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "${moduleTasks.count { it.completed }} of ${moduleTasks.size} completed",
+                            color = TextMuted
+                        )
                     }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    Text(
-                        "Tap to manage sprints →",
-                        color = Navy,
-                        fontWeight = FontWeight.Medium,
-                        fontSize = 13.sp
-                    )
                 }
+            }
+
+            items(moduleTasks, key = { it.id }) { task ->
+                TaskCard(
+                    task = task,
+                    onToggle = { onToggle(task) },
+                    onEdit = { onEdit(task) },
+                    onDelete = { onDelete(task) }
+                )
+            }
+        }
+
+        item {
+            Button(
+                onClick = onAdd,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Default.Add, contentDescription = null)
+                Text(" Add Task")
             }
         }
     }
 }
 
-// ---------------- SPRINT CHECKLIST ----------------
+// ============================================================
+// TASK CARD
+// ============================================================
 
 @Composable
-fun SprintScreen(
-    module: Module,
-    selectedSprint: Int,
-    tasks: List<StudyTask>,
-    onBack: () -> Unit,
-    onSelectSprint: (Int) -> Unit,
-    onAddTask: () -> Unit,
-    onToggleTask: (StudyTask) -> Unit
+fun TaskCard(
+    task: StudyTask,
+    onToggle: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit
 ) {
-
-    val completed = tasks.count { it.completed }
-
-    val progress = if (tasks.isEmpty()) 0f
-    else completed.toFloat() / tasks.size
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(20.dp)
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = White),
+        shape = RoundedCornerShape(14.dp)
     ) {
-
-        Text(
-            "‹ Back to Modules",
-            color = Navy,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.clickable {
-                onBack()
-            }
-        )
-
-        Spacer(modifier = Modifier.height(15.dp))
-
-        ScreenTitle(
-            module.name,
-            "Manage your coursework sprints."
-        )
-
-        Text(
-            "SELECT SPRINT",
-            fontWeight = FontWeight.Bold,
-            fontSize = 12.sp,
-            color = Color.Gray
-        )
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            (1..5).forEach { number ->
-
-                Button(
-                    onClick = {
-                        onSelectSprint(number)
-                    },
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(5.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (selectedSprint == number)
-                            Navy else Lavender,
-                        contentColor = if (selectedSprint == number)
-                            Color.White else Navy
-                    )
-                ) {
-                    Text("S$number")
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(18.dp))
-
-        // SPRINT CARD
-
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = Lavender
-            )
-        ) {
-            Column(
-                modifier = Modifier.padding(18.dp)
-            ) {
-
-                Text(
-                    "Sprint $selectedSprint",
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Navy
+        Column(Modifier.padding(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(
+                    checked = task.completed,
+                    onCheckedChange = { onToggle() }
                 )
 
-                Text(
-                    sprintNames[selectedSprint - 1],
-                    color = TextDark
-                )
-
-                Spacer(modifier = Modifier.height(12.dp))
-
-                Text(
-                    "$completed of ${tasks.size} tasks completed",
-                    color = Navy
-                )
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                LinearProgressIndicator(
-                    progress = progress,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(8.dp),
-                    color = Navy,
-                    trackColor = Color.White
-                )
-
-                Text(
-                    "${(progress * 100).toInt()}% complete",
-                    color = Navy,
-                    modifier = Modifier.padding(top = 6.dp)
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(20.dp))
-
-        // CHECKLIST
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-
-            Text(
-                "Sprint Checklist",
-                fontSize = 19.sp,
-                fontWeight = FontWeight.Bold,
-                color = TextDark
-            )
-
-            TextButton(
-                onClick = onAddTask
-            ) {
-                Text("+ Add Task")
-            }
-        }
-
-        tasks.forEach { task ->
-
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 9.dp),
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = Color.White
-                )
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-
-                    Checkbox(
-                        checked = task.completed,
-                        onCheckedChange = {
-                            onToggleTask(task)
-                        }
-                    )
-
+                Column(Modifier.weight(1f)) {
                     Text(
                         task.title,
-                        color = if (task.completed)
-                            Color.Gray else TextDark,
-                        modifier = Modifier.weight(1f),
-                        fontSize = 14.sp
+                        color = TextDark,
+                        style = MaterialTheme.typography.titleSmall
                     )
+                    Text(task.module, color = TextMuted, fontSize = 12.sp)
+                    Text("Sprint: ${task.sprint}", color = TextMuted, fontSize = 11.sp)
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                TextButton(onClick = onEdit) {
+                    Icon(Icons.Default.Edit, contentDescription = null)
+                    Text(" Edit")
+                }
+
+                TextButton(onClick = onDelete) {
+                    Icon(
+                        Icons.Default.Delete,
+                        contentDescription = null,
+                        tint = Color.Red
+                    )
+                    Text(" Delete", color = Color.Red)
                 }
             }
         }
-
-        Spacer(modifier = Modifier.height(15.dp))
-
-        if (tasks.isNotEmpty() && completed == tasks.size) {
-
-            Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = Color(0xFFE3F5EC)
-                )
-            ) {
-                Text(
-                    "All checklist tasks completed!",
-                    color = Green,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(15.dp)
-                )
-            }
-
-        } else {
-
-            Text(
-                "Keep going! Complete your remaining tasks.",
-                color = Navy,
-                fontSize = 13.sp
-            )
-        }
-
-        Spacer(modifier = Modifier.height(20.dp))
-
-        Text(
-            "Sprint Review",
-            fontSize = 18.sp,
-            fontWeight = FontWeight.Bold,
-            color = TextDark
-        )
-
-        Text(
-            "Review your completed work and prepare your progress update.",
-            fontSize = 13.sp,
-            color = Color.Gray
-        )
     }
 }
 
-// ---------------- CALENDAR ----------------
+// ============================================================
+// CALENDAR SCREEN
+// ============================================================
 
 @Composable
-fun CalendarScreen() {
-
-    val schedule = listOf(
-        "Monday" to "Mobile App Development – Class and lab",
-        "Tuesday" to "Artificial Intelligence – Class and lab",
-        "Wednesday" to "Available for study",
-        "Thursday" to "Big Data – Class and lab",
-        "Friday" to "Available for study",
-        "Saturday" to "Part-time work",
-        "Sunday" to "Part-time work"
-    )
-
-    val today = LocalDate.now()
-    val start = LocalDate.of(2026, 10, 15)
-
-    val week = if (today.isBefore(start)) 0
-    else (ChronoUnit.DAYS.between(start, today) / 7).toInt() + 1
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(20.dp)
+fun CalendarScreen(tasks: List<StudyTask>) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().background(Background),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-
-        ScreenTitle(
-            "Academic Calendar",
-            "Your Semester 2 weekly schedule."
-        )
-
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(
-                containerColor = Navy
-            ),
-            shape = RoundedCornerShape(20.dp)
-        ) {
-            Column(
-                modifier = Modifier.padding(18.dp)
-            ) {
-
-                Text(
-                    "SEMESTER 2",
-                    color = Color.White.copy(alpha = 0.8f),
-                    fontSize = 12.sp
-                )
-
-                Text(
-                    if (week == 0) "Semester not started"
-                    else "Academic Week $week",
-                    color = Color.White,
-                    fontSize = 23.sp,
-                    fontWeight = FontWeight.Bold
-                )
-
-                Text(
-                    "Started 15 October 2026",
-                    color = Color.White.copy(alpha = 0.8f)
-                )
-            }
+        item {
+            Text("Study Calendar", fontSize = 26.sp, color = Navy)
+            Text("Tasks organised by coursework sprint", color = TextMuted)
         }
 
-        Spacer(modifier = Modifier.height(15.dp))
+        sprints.forEach { sprint ->
+            val sprintTasks = tasks.filter { it.sprint == sprint }
 
-        Text(
-            "Weekly Schedule",
-            fontWeight = FontWeight.Bold,
-            fontSize = 19.sp,
-            color = TextDark
-        )
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Lavender),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Column(Modifier.padding(14.dp)) {
+                        Text(sprint, color = Navy, style = MaterialTheme.typography.titleSmall)
+                        Text("${sprintTasks.size} tasks", color = TextMuted)
+                    }
+                }
+            }
 
-        Spacer(modifier = Modifier.height(10.dp))
+            items(sprintTasks, key = { it.id }) { task ->
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = White),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Row(
+                        Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            if (task.completed) Icons.Default.CheckCircle
+                            else Icons.Default.Schedule,
+                            contentDescription = null,
+                            tint = if (task.completed) Green else Navy
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column {
+                            Text(task.title, color = TextDark)
+                            Text(task.module, color = TextMuted, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
-        schedule.forEach { (day, activity) ->
+// ============================================================
+// PROGRESS SCREEN
+// ============================================================
 
+@Composable
+fun ProgressScreen(tasks: List<StudyTask>) {
+    val completed = tasks.count { it.completed }
+    val progress = if (tasks.isEmpty()) 0f else completed.toFloat() / tasks.size
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().background(Background),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Text("My Progress", fontSize = 26.sp, color = Navy)
+        }
+
+        item {
             Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 9.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = Color.White
-                ),
-                shape = RoundedCornerShape(14.dp)
+                colors = CardDefaults.cardColors(containerColor = Navy),
+                shape = RoundedCornerShape(20.dp)
             ) {
                 Column(
-                    modifier = Modifier.padding(15.dp)
+                    Modifier.padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-
+                    Text("Overall Completion", color = White)
                     Text(
-                        day,
-                        fontWeight = FontWeight.Bold,
-                        color = Navy
+                        "${(progress * 100).toInt()}%",
+                        color = White,
+                        fontSize = 36.sp
                     )
-
-                    Text(
-                        activity,
-                        color = TextDark,
-                        fontSize = 13.sp
+                    LinearProgressIndicator(
+                        progress = { progress },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = Green,
+                        trackColor = Color.LightGray
                     )
+                    Text("$completed of ${tasks.size} tasks completed", color = White)
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
-
-        // HOLIDAYS
-
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(
-                containerColor = Lavender
-            ),
-            shape = RoundedCornerShape(16.dp)
-        ) {
-            Column(
-                modifier = Modifier.padding(17.dp)
-            ) {
-
-                Text(
-                    "December Holidays",
-                    fontWeight = FontWeight.Bold,
-                    color = Navy
-                )
-
-                Text(
-                    "21 December 2026 – 3 January 2027",
-                    color = TextDark
-                )
-
-                Text(
-                    "Normal class and lab reminders are paused during this period.",
-                    fontSize = 12.sp,
-                    color = Color.Gray
-                )
-            }
+        item {
+            SummaryCard("Total Tasks", tasks.size.toString(), Modifier.fillMaxWidth())
         }
 
-        Spacer(modifier = Modifier.height(15.dp))
-
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(
-                containerColor = PaleBlue
-            ),
-            shape = RoundedCornerShape(16.dp)
-        ) {
-            Column(
-                modifier = Modifier.padding(17.dp)
-            ) {
-
-                Text(
-                    "Professor Progress Updates",
-                    fontWeight = FontWeight.Bold,
-                    color = Navy
-                )
-
-                Text(
-                    "Weeks 7–12: prepare your progress for your normal subject lab day.",
-                    color = TextDark
-                )
-            }
-        }
-    }
-}
-
-// ---------------- PROGRESS ----------------
-
-@Composable
-fun ProgressScreen(
-    completed: Int,
-    total: Int,
-    progress: Float,
-    taskLists: Map<String, List<StudyTask>>
-) {
-
-    val pending = total - completed
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(20.dp)
-    ) {
-
-        ScreenTitle(
-            "My Progress",
-            "Track your Semester 2 academic activity."
-        )
-
-        // OVERALL PROGRESS
-
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(
-                containerColor = Lavender
-            ),
-            shape = RoundedCornerShape(20.dp)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(22.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-
-                Text(
-                    "${(progress * 100).toInt()}%",
-                    fontSize = 42.sp,
-                    color = Navy,
-                    fontWeight = FontWeight.Bold
-                )
-
-                Text(
-                    "Overall checklist completion",
-                    color = TextDark
-                )
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                LinearProgressIndicator(
-                    progress = progress,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(9.dp),
-                    color = Navy,
-                    trackColor = Color.White
-                )
-            }
+        item {
+            SummaryCard("Completed Tasks", completed.toString(), Modifier.fillMaxWidth())
         }
 
-        Spacer(modifier = Modifier.height(20.dp))
-
-        // STATISTICS
-
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-
-            StatisticCard(
-                "Completed",
-                completed.toString(),
-                Green,
-                Modifier.weight(1f)
-            )
-
-            StatisticCard(
-                "Pending",
-                pending.toString(),
-                Orange,
-                Modifier.weight(1f)
+        item {
+            SummaryCard(
+                "Remaining Tasks",
+                (tasks.size - completed).toString(),
+                Modifier.fillMaxWidth()
             )
         }
 
-        Spacer(modifier = Modifier.height(25.dp))
-
-        Text(
-            "Module Progress",
-            fontSize = 19.sp,
-            fontWeight = FontWeight.Bold,
-            color = TextDark
-        )
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        // INDIVIDUAL MODULE PROGRESS
+        item {
+            Text("Progress by Module", color = Navy, style = MaterialTheme.typography.titleMedium)
+        }
 
         modules.forEach { module ->
+            item {
+                val moduleTasks = tasks.filter { it.module == module }
+                val moduleCompleted = moduleTasks.count { it.completed }
+                val moduleProgress = if (moduleTasks.isEmpty()) 0f
+                else moduleCompleted.toFloat() / moduleTasks.size
 
-            val moduleTasks = (1..5).flatMap { sprint ->
-                taskLists[sprintKey(module, sprint)]
-                    ?: emptyList()
-            }
-
-            val moduleCompleted = moduleTasks.count {
-                it.completed
-            }
-
-            val moduleProgress = if (moduleTasks.isEmpty()) 0f
-            else moduleCompleted.toFloat() / moduleTasks.size
-
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 10.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = Color.White
-                ),
-                shape = RoundedCornerShape(15.dp)
-            ) {
-                Column(
-                    modifier = Modifier.padding(15.dp)
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = White),
+                    shape = RoundedCornerShape(14.dp)
                 ) {
-
-                    Text(
-                        module.shortName,
-                        fontWeight = FontWeight.Bold,
-                        color = module.colour,
-                        fontSize = 18.sp
-                    )
-
-                    Text(
-                        "$moduleCompleted of ${moduleTasks.size} tasks completed",
-                        fontSize = 13.sp,
-                        color = TextDark
-                    )
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    LinearProgressIndicator(
-                        progress = moduleProgress,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(7.dp),
-                        color = module.colour,
-                        trackColor = Lavender
-                    )
-
-                    Text(
-                        "${(moduleProgress * 100).toInt()}%",
-                        fontSize = 12.sp,
-                        color = module.colour,
-                        modifier = Modifier.padding(top = 5.dp)
-                    )
+                    Column(Modifier.padding(14.dp)) {
+                        Text(module, color = Navy)
+                        Text(
+                            "$moduleCompleted / ${moduleTasks.size} completed",
+                            color = TextMuted,
+                            fontSize = 12.sp
+                        )
+                        LinearProgressIndicator(
+                            progress = { moduleProgress },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = Green
+                        )
+                    }
                 }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(15.dp))
-
-        Text(
-            "Your Academic Goals",
-            fontSize = 19.sp,
-            fontWeight = FontWeight.Bold,
-            color = TextDark
-        )
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        listOf(
-            "Complete five MAD sprints",
-            "Complete five AI sprints",
-            "Complete five Big Data sprints",
-            "Prepare weekly lab progress updates",
-            "Submit MAD assignment by 12 January 2027"
-        ).forEach { goal ->
-
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 9.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = Color.White
-                )
-            ) {
-                Text(
-                    "•  $goal",
-                    modifier = Modifier.padding(15.dp),
-                    color = TextDark
-                )
             }
         }
     }
 }
 
-// ---------------- STATISTIC CARD ----------------
+// ============================================================
+// SUMMARY CARD
+// ============================================================
 
 @Composable
-fun StatisticCard(
+fun SummaryCard(
     title: String,
-    number: String,
-    colour: Color,
+    value: String,
     modifier: Modifier = Modifier
 ) {
-
     Card(
         modifier = modifier,
-        colors = CardDefaults.cardColors(
-            containerColor = colour.copy(alpha = 0.12f)
-        ),
-        shape = RoundedCornerShape(16.dp)
+        colors = CardDefaults.cardColors(containerColor = White),
+        shape = RoundedCornerShape(14.dp)
     ) {
-        Column(
-            modifier = Modifier.padding(16.dp)
-        ) {
-
-            Text(
-                number,
-                fontSize = 27.sp,
-                fontWeight = FontWeight.Bold,
-                color = colour
-            )
-
-            Text(
-                title,
-                fontSize = 13.sp,
-                color = TextDark
-            )
+        Column(Modifier.padding(14.dp)) {
+            Text(title, color = TextMuted, fontSize = 12.sp)
+            Text(value, color = Navy, fontSize = 24.sp)
         }
     }
+}
+
+// ============================================================
+// ADD / EDIT TASK DIALOG
+// ============================================================
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TaskDialog(
+    existingTask: StudyTask?,
+    onDismiss: () -> Unit,
+    onSave: (StudyTask) -> Unit
+) {
+    var title by remember { mutableStateOf(existingTask?.title ?: "") }
+    var selectedModule by remember {
+        mutableStateOf(existingTask?.module ?: modules.first())
+    }
+    var selectedSprint by remember {
+        mutableStateOf(existingTask?.sprint ?: sprints.first())
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(if (existingTask == null) "Add Study Task" else "Edit Study Task")
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("Task name") },
+                    singleLine = true
+                )
+
+                Text("Module", color = Navy)
+
+                modules.forEach { module ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable { selectedModule = module },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(
+                            selected = selectedModule == module,
+                            onClick = { selectedModule = module }
+                        )
+                        Text(module, fontSize = 13.sp)
+                    }
+                }
+
+                Text("Sprint", color = Navy)
+
+                sprints.forEach { sprint ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable { selectedSprint = sprint },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(
+                            selected = selectedSprint == sprint,
+                            onClick = { selectedSprint = sprint }
+                        )
+                        Text(sprint, fontSize = 12.sp)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (title.isNotBlank()) {
+                        onSave(
+                            StudyTask(
+                                id = existingTask?.id ?: 0,
+                                title = title.trim(),
+                                module = selectedModule,
+                                sprint = selectedSprint,
+                                completed = existingTask?.completed ?: false
+                            )
+                        )
+                    }
+                },
+                enabled = title.isNotBlank()
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+fun showStudyTimePicker(context: Context) {
+    val calendar = Calendar.getInstance()
+
+    TimePickerDialog(
+        context,
+        { _, hour, minute ->
+            scheduleStudyReminder(context, hour, minute)
+
+            android.widget.Toast.makeText(
+                context,
+                "Study reminder scheduled!",
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
+        },
+        calendar.get(Calendar.HOUR_OF_DAY),
+        calendar.get(Calendar.MINUTE),
+        false
+    ).show()
+}
+
+fun scheduleStudyReminder(
+    context: Context,
+    hour: Int,
+    minute: Int
+) {
+    val prefs = context.getSharedPreferences(
+        "StudyMateReminder",
+        Context.MODE_PRIVATE
+    )
+
+    prefs.edit()
+        .putInt("reminder_hour", hour)
+        .putInt("reminder_minute", minute)
+        .apply()
+
+    val calendar = Calendar.getInstance().apply {
+        set(Calendar.HOUR_OF_DAY, hour)
+        set(Calendar.MINUTE, minute)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+
+        if (timeInMillis <= System.currentTimeMillis()) {
+            add(Calendar.DAY_OF_YEAR, 1)
+        }
+    }
+
+    val intent = Intent(context, StudyReminderReceiver::class.java)
+
+    intent.putExtra("reminder_hour", hour)
+    intent.putExtra("reminder_minute", minute)
+
+    val pendingIntent = PendingIntent.getBroadcast(
+        context,
+        2026,
+        intent,
+        PendingIntent.FLAG_UPDATE_CURRENT or
+                PendingIntent.FLAG_IMMUTABLE
+    )
+
+    val alarmManager = context.getSystemService(
+        Context.ALARM_SERVICE
+    ) as AlarmManager
+
+    alarmManager.setAndAllowWhileIdle(
+        AlarmManager.RTC_WAKEUP,
+        calendar.timeInMillis,
+        pendingIntent
+    )
 }
