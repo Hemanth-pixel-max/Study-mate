@@ -37,6 +37,13 @@ import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.Intent
 import java.util.Calendar
+import kotlinx.coroutines.delay
+
+import androidx.compose.ui.text.font.FontWeight
+
+
+import androidx.compose.material3.Text
+import androidx.compose.ui.tooling.preview.Preview
 
 // ============================================================
 // STUDYMATE - SPRINT 4
@@ -181,7 +188,18 @@ class MainActivity : ComponentActivity() {
         database = StudyMateDatabase(this)
 
         setContent {
-            StudyMateApp(database)
+            var showSplash by remember { mutableStateOf(true) }
+
+            LaunchedEffect(Unit) {
+                delay(5000)
+                showSplash = false
+            }
+
+            if (showSplash) {
+                StudyMateSplashScreen()
+            } else {
+                StudyMateApp(database)
+            }
         }
     }
 
@@ -972,4 +990,136 @@ fun scheduleStudyReminder(
         calendar.timeInMillis,
         pendingIntent
     )
+}
+@Composable
+fun StudyMateSplashScreen() {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Background),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(110.dp)
+                    .background(
+                        Lavender,
+                        RoundedCornerShape(32.dp)
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("📚", fontSize = 52.sp)
+            }
+
+            Spacer(modifier = Modifier.height(24.dp))
+
+            Text(
+                text = "StudyMate",
+                fontSize = 34.sp,
+                fontWeight = FontWeight.Bold,
+                color = Navy
+            )
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Text(
+                text = "Your personal study planner",
+                fontSize = 16.sp,
+                color = TextMuted
+            )
+
+            Spacer(modifier = Modifier.height(32.dp))
+
+            Text(
+                text = "Stay organised. Keep progressing.",
+                fontSize = 14.sp,
+                color = Navy
+            )
+        }
+    }
+}
+@Preview(showBackground = true, name = "Home Preview")
+@Composable
+fun HomeScreenPreview() {
+    MaterialTheme {
+        HomeScreen(
+            tasks = listOf(
+                StudyTask(
+                    id = 1,
+                    title = "Complete Kotlin Assignment",
+                    module = "Mobile App Development",
+                    sprint = "Development and Implementation"
+                ),
+                StudyTask(
+                    id = 2,
+                    title = "Study AI Concepts",
+                    module = "Artificial Intelligence",
+                    sprint = "Planning and Requirements",
+                    completed = true
+                )
+            ),
+            onToggle = {},
+            onAdd = {},
+            onEdit = {},
+            onDelete = {}
+        )
+    }
+}
+
+@Preview(showBackground = true, name = "Modules Preview")
+@Composable
+fun ModulesScreenPreview() {
+    MaterialTheme {
+        ModulesScreen(
+            tasks = emptyList(),
+            onToggle = {},
+            onAdd = {},
+            onEdit = {},
+            onDelete = {}
+        )
+    }
+}
+
+@Preview(showBackground = true, name = "Calendar Preview")
+@Composable
+fun CalendarScreenPreview() {
+    MaterialTheme {
+        CalendarScreen(
+            tasks = emptyList()
+        )
+    }
+}
+
+@Preview(showBackground = true, name = "Progress Preview")
+@Composable
+fun ProgressScreenPreview() {
+    MaterialTheme {
+        ProgressScreen(
+            tasks = listOf(
+                StudyTask(
+                    id = 1,
+                    title = "Complete Kotlin Assignment",
+                    module = "Mobile App Development",
+                    sprint = "Development and Implementation",
+                    completed = true
+                ),
+                StudyTask(
+                    id = 2,
+                    title = "Study AI Concepts",
+                    module = "Artificial Intelligence",
+                    sprint = "Planning and Requirements",
+                    completed = false
+                )
+            ))
+    }
+}
+
+@Preview(showBackground = true, name = "Splash Preview")
+@Composable
+fun StudyMateSplashPreview() {
+    StudyMateSplashScreen()
 }
