@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 import android.Manifest
+import android.app.DatePickerDialog
 import android.app.TimePickerDialog
 import android.content.pm.PackageManager
 import android.os.Build
@@ -33,10 +34,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 
-import android.app.AlarmManager
-import android.app.PendingIntent
 import android.content.Intent
 import java.util.Calendar
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
 import kotlinx.coroutines.delay
 
 import androidx.compose.ui.text.font.FontWeight
@@ -47,7 +49,7 @@ import androidx.compose.ui.tooling.preview.Preview
 
 // ============================================================
 // STUDYMATE - SPRINT 4
-// SQLite database + task management
+// SQLite database, task deadlines and WorkManager reminders
 // ============================================================
 
 private val Navy = Color(0xFF172C55)
@@ -67,7 +69,8 @@ data class StudyTask(
     val title: String,
     val module: String,
     val sprint: String,
-    val completed: Boolean = false
+    val completed: Boolean = false,
+    val deadline: String = ""
 )
 
 private val modules = listOf(
@@ -89,7 +92,7 @@ private val sprints = listOf(
 // ============================================================
 
 class StudyMateDatabase(context: Context) :
-    SQLiteOpenHelper(context, "StudyMateDatabase.db", null, 1) {
+    SQLiteOpenHelper(context, "StudyMateDatabase.db", null, 2) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -99,7 +102,8 @@ class StudyMateDatabase(context: Context) :
                 title TEXT NOT NULL,
                 module TEXT NOT NULL,
                 sprint TEXT NOT NULL,
-                completed INTEGER NOT NULL DEFAULT 0
+                completed INTEGER NOT NULL DEFAULT 0,
+                deadline TEXT NOT NULL DEFAULT ''
             )
             """.trimIndent()
         )
@@ -110,14 +114,16 @@ class StudyMateDatabase(context: Context) :
         oldVersion: Int,
         newVersion: Int
     ) {
-        // Future database upgrades can be handled here.
+        if (oldVersion < 2) {
+            db.execSQL("ALTER TABLE tasks ADD COLUMN deadline TEXT NOT NULL DEFAULT ''")
+        }
     }
 
     fun getTasks(): List<StudyTask> {
         val tasks = mutableListOf<StudyTask>()
 
         val cursor = readableDatabase.rawQuery(
-            "SELECT id, title, module, sprint, completed FROM tasks ORDER BY id DESC",
+            "SELECT id, title, module, sprint, completed, deadline FROM tasks ORDER BY id DESC",
             null
         )
 
@@ -129,7 +135,8 @@ class StudyMateDatabase(context: Context) :
                         title = it.getString(1),
                         module = it.getString(2),
                         sprint = it.getString(3),
-                        completed = it.getInt(4) == 1
+                        completed = it.getInt(4) == 1,
+                        deadline = it.getString(5) ?: ""
                     )
                 )
             }
@@ -144,6 +151,7 @@ class StudyMateDatabase(context: Context) :
             put("module", task.module)
             put("sprint", task.sprint)
             put("completed", if (task.completed) 1 else 0)
+            put("deadline", task.deadline)
         }
 
         writableDatabase.insert("tasks", null, values)
@@ -155,6 +163,7 @@ class StudyMateDatabase(context: Context) :
             put("module", task.module)
             put("sprint", task.sprint)
             put("completed", if (task.completed) 1 else 0)
+            put("deadline", task.deadline)
         }
 
         writableDatabase.update(
@@ -628,6 +637,15 @@ fun TaskCard(
                     )
                     Text(task.module, color = TextMuted, fontSize = 12.sp)
                     Text("Sprint: ${task.sprint}", color = TextMuted, fontSize = 11.sp)
+                    if (task.deadline.isNotBlank()) {
+                        val overdue = !task.completed &&
+                                task.deadline < java.time.LocalDate.now().toString()
+                        Text(
+                            if (overdue) "Overdue: ${task.deadline}" else "Due: ${task.deadline}",
+                            color = if (overdue) Color.Red else TextMuted,
+                            fontSize = 11.sp
+                        )
+                    }
                 }
             }
 
@@ -845,6 +863,8 @@ fun TaskDialog(
     var selectedSprint by remember {
         mutableStateOf(existingTask?.sprint ?: sprints.first())
     }
+    var deadline by remember { mutableStateOf(existingTask?.deadline ?: "") }
+    val dialogContext = LocalContext.current
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -893,6 +913,39 @@ fun TaskDialog(
                         Text(sprint, fontSize = 12.sp)
                     }
                 }
+
+                Text("Deadline (optional)", color = Navy)
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(
+                        onClick = {
+                            val today = Calendar.getInstance()
+                            DatePickerDialog(
+                                dialogContext,
+                                { _, year, month, day ->
+                                    deadline = String.format(
+                                        java.util.Locale.US,
+                                        "%04d-%02d-%02d",
+                                        year,
+                                        month + 1,
+                                        day
+                                    )
+                                },
+                                today.get(Calendar.YEAR),
+                                today.get(Calendar.MONTH),
+                                today.get(Calendar.DAY_OF_MONTH)
+                            ).show()
+                        }
+                    ) {
+                        Text(if (deadline.isBlank()) "Pick date" else deadline)
+                    }
+
+                    if (deadline.isNotBlank()) {
+                        TextButton(onClick = { deadline = "" }) {
+                            Text("Clear")
+                        }
+                    }
+                }
             }
         },
         confirmButton = {
@@ -905,7 +958,8 @@ fun TaskDialog(
                                 title = title.trim(),
                                 module = selectedModule,
                                 sprint = selectedSprint,
-                                completed = existingTask?.completed ?: false
+                                completed = existingTask?.completed ?: false,
+                                deadline = deadline
                             )
                         )
                     }
@@ -947,50 +1001,35 @@ fun scheduleStudyReminder(
     hour: Int,
     minute: Int
 ) {
-    val prefs = context.getSharedPreferences(
-        "StudyMateReminder",
-        Context.MODE_PRIVATE
-    )
-
-    prefs.edit()
+    context.getSharedPreferences("StudyMateReminder", Context.MODE_PRIVATE)
+        .edit()
         .putInt("reminder_hour", hour)
         .putInt("reminder_minute", minute)
         .apply()
 
-    val calendar = Calendar.getInstance().apply {
-        set(Calendar.HOUR_OF_DAY, hour)
-        set(Calendar.MINUTE, minute)
-        set(Calendar.SECOND, 0)
-        set(Calendar.MILLISECOND, 0)
-
-        if (timeInMillis <= System.currentTimeMillis()) {
-            add(Calendar.DAY_OF_YEAR, 1)
-        }
+    // Work out how long until the next chosen time
+    val now = java.time.LocalDateTime.now()
+    var first = now.withHour(hour).withMinute(minute).withSecond(0).withNano(0)
+    if (!first.isAfter(now)) {
+        first = first.plusDays(1)
     }
+    val delayMillis = java.time.Duration.between(now, first).toMillis()
 
-    val intent = Intent(context, StudyReminderReceiver::class.java)
-
-    intent.putExtra("reminder_hour", hour)
-    intent.putExtra("reminder_minute", minute)
-
-    val pendingIntent = PendingIntent.getBroadcast(
-        context,
-        2026,
-        intent,
-        PendingIntent.FLAG_UPDATE_CURRENT or
-                PendingIntent.FLAG_IMMUTABLE
+    // One daily job; scheduling again replaces the old time (no duplicates)
+    val request = PeriodicWorkRequestBuilder<StudyReminderWorker>(
+        1,
+        java.util.concurrent.TimeUnit.DAYS
     )
+        .setInitialDelay(delayMillis, java.util.concurrent.TimeUnit.MILLISECONDS)
+        .build()
 
-    val alarmManager = context.getSystemService(
-        Context.ALARM_SERVICE
-    ) as AlarmManager
-
-    alarmManager.setAndAllowWhileIdle(
-        AlarmManager.RTC_WAKEUP,
-        calendar.timeInMillis,
-        pendingIntent
+    WorkManager.getInstance(context).enqueueUniquePeriodicWork(
+        "study_reminder",
+        ExistingPeriodicWorkPolicy.UPDATE,
+        request
     )
 }
+
 @Composable
 fun StudyMateSplashScreen() {
     Box(
