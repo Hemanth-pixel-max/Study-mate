@@ -6,13 +6,18 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.os.Bundle
-import androidx.activity.ComponentActivity
+import androidx.fragment.app.FragmentActivity
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -32,6 +37,7 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.core.content.ContextCompat
 
 import android.content.Intent
@@ -39,7 +45,9 @@ import java.util.Calendar
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 import androidx.compose.ui.text.font.FontWeight
 
@@ -73,6 +81,42 @@ data class StudyTask(
     val deadline: String = ""
 )
 
+// Review notes and professor feedback for one coursework sprint
+data class SprintNote(
+    val sprint: String,
+    val review: String = "",
+    val feedback: String = ""
+)
+
+// Ideas the user can tap when adding a task
+private val suggestedTasks = mapOf(
+    "Planning and Requirements" to listOf(
+        "Write the project requirements",
+        "Plan the main screens",
+        "Set up Trello and Git"
+    ),
+    "UI Design and Preparation" to listOf(
+        "Design the app screens",
+        "Choose colours and fonts",
+        "Plan the navigation"
+    ),
+    "Development and Implementation" to listOf(
+        "Build the main screens",
+        "Add database storage",
+        "Connect the features together"
+    ),
+    "Integration and Improvements" to listOf(
+        "Fix bugs found in testing",
+        "Improve the user interface",
+        "Add extra features"
+    ),
+    "Testing and Evaluation" to listOf(
+        "Test all screens",
+        "Record screen demos",
+        "Write the final documentation"
+    )
+)
+
 private val modules = listOf(
     "Mobile App Development",
     "Artificial Intelligence",
@@ -92,7 +136,7 @@ private val sprints = listOf(
 // ============================================================
 
 class StudyMateDatabase(context: Context) :
-    SQLiteOpenHelper(context, "StudyMateDatabase.db", null, 2) {
+    SQLiteOpenHelper(context, "StudyMateDatabase.db", null, 3) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -107,6 +151,16 @@ class StudyMateDatabase(context: Context) :
             )
             """.trimIndent()
         )
+
+        db.execSQL(
+            """
+            CREATE TABLE sprint_notes (
+                sprint TEXT PRIMARY KEY,
+                review TEXT NOT NULL DEFAULT '',
+                feedback TEXT NOT NULL DEFAULT ''
+            )
+            """.trimIndent()
+        )
     }
 
     override fun onUpgrade(
@@ -116,6 +170,14 @@ class StudyMateDatabase(context: Context) :
     ) {
         if (oldVersion < 2) {
             db.execSQL("ALTER TABLE tasks ADD COLUMN deadline TEXT NOT NULL DEFAULT ''")
+        }
+        if (oldVersion < 3) {
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS sprint_notes (" +
+                        "sprint TEXT PRIMARY KEY, " +
+                        "review TEXT NOT NULL DEFAULT '', " +
+                        "feedback TEXT NOT NULL DEFAULT '')"
+            )
         }
     }
 
@@ -181,35 +243,142 @@ class StudyMateDatabase(context: Context) :
             arrayOf(taskId.toString())
         )
     }
+
+    fun getAllNotes(): Map<String, SprintNote> {
+        val notes = mutableMapOf<String, SprintNote>()
+
+        val cursor = readableDatabase.rawQuery(
+            "SELECT sprint, review, feedback FROM sprint_notes",
+            null
+        )
+
+        cursor.use {
+            while (it.moveToNext()) {
+                notes[it.getString(0)] = SprintNote(
+                    sprint = it.getString(0),
+                    review = it.getString(1),
+                    feedback = it.getString(2)
+                )
+            }
+        }
+
+        return notes
+    }
+
+    fun saveNote(note: SprintNote) {
+        val values = ContentValues().apply {
+            put("sprint", note.sprint)
+            put("review", note.review)
+            put("feedback", note.feedback)
+        }
+
+        writableDatabase.insertWithOnConflict(
+            "sprint_notes",
+            null,
+            values,
+            SQLiteDatabase.CONFLICT_REPLACE
+        )
+    }
 }
 
 // ============================================================
 // MAIN ACTIVITY
 // ============================================================
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
 
     private lateinit var database: StudyMateDatabase
+
+    // Fingerprint, face or the phone PIN / pattern are all accepted
+    private val authenticators =
+        BiometricManager.Authenticators.BIOMETRIC_WEAK or
+                BiometricManager.Authenticators.DEVICE_CREDENTIAL
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         database = StudyMateDatabase(this)
 
+        val securityPrefs = getSharedPreferences("StudyMateSecurity", MODE_PRIVATE)
+
         setContent {
-            var showSplash by remember { mutableStateOf(true) }
+            var showSplash by rememberSaveable { mutableStateOf(true) }
+            var lockEnabled by remember {
+                mutableStateOf(securityPrefs.getBoolean("lock_enabled", false))
+            }
+            var unlocked by rememberSaveable { mutableStateOf(!lockEnabled) }
 
             LaunchedEffect(Unit) {
-                delay(5000)
+                delay(2500)
                 showSplash = false
+            }
+
+            // Ask for the fingerprint / PIN once the splash screen is finished
+            LaunchedEffect(showSplash) {
+                if (!showSplash && !unlocked) {
+                    askForUnlock { unlocked = true }
+                }
             }
 
             if (showSplash) {
                 StudyMateSplashScreen()
+            } else if (!unlocked) {
+                LockScreen(onUnlock = { askForUnlock { unlocked = true } })
             } else {
-                StudyMateApp(database)
+                StudyMateApp(
+                    database = database,
+                    lockEnabled = lockEnabled,
+                    onLockChange = { wanted ->
+                        if (!wanted) {
+                            lockEnabled = false
+                            securityPrefs.edit().putBoolean("lock_enabled", false).apply()
+                        } else if (canUseLock()) {
+                            lockEnabled = true
+                            securityPrefs.edit().putBoolean("lock_enabled", true).apply()
+                        } else {
+                            android.widget.Toast.makeText(
+                                this@MainActivity,
+                                "Set up a screen lock on your phone first",
+                                android.widget.Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
+                )
             }
         }
+    }
+
+    private fun canUseLock(): Boolean {
+        val result = BiometricManager.from(this).canAuthenticate(authenticators)
+        return result == BiometricManager.BIOMETRIC_SUCCESS
+    }
+
+    private fun askForUnlock(onSuccess: () -> Unit) {
+        // If the phone no longer has a screen lock, do not lock the user out
+        if (!canUseLock()) {
+            onSuccess()
+            return
+        }
+
+        val prompt = BiometricPrompt(
+            this,
+            ContextCompat.getMainExecutor(this),
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(
+                    result: BiometricPrompt.AuthenticationResult
+                ) {
+                    onSuccess()
+                }
+            }
+        )
+
+        val info = BiometricPrompt.PromptInfo.Builder()
+            .setTitle("Unlock StudyMate")
+            .setSubtitle("Confirm it is you to open your study tasks")
+            .setAllowedAuthenticators(authenticators)
+            .build()
+
+        prompt.authenticate(info)
     }
 
     override fun onDestroy() {
@@ -224,7 +393,11 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun StudyMateApp(database: StudyMateDatabase) {
+fun StudyMateApp(
+    database: StudyMateDatabase,
+    lockEnabled: Boolean = false,
+    onLockChange: (Boolean) -> Unit = {}
+) {
     val context = LocalContext.current
 
     val notificationPermissionLauncher =
@@ -235,12 +408,25 @@ fun StudyMateApp(database: StudyMateDatabase) {
                 showStudyTimePicker(context)
             }
         }
-    var selectedTab by remember { mutableStateOf(0) }
+    var selectedTab by rememberSaveable { mutableStateOf(0) }
     var tasks by remember { mutableStateOf(database.getTasks()) }
 
     var showTaskDialog by remember { mutableStateOf(false) }
     var editingTask by remember { mutableStateOf<StudyTask?>(null) }
     var deletingTask by remember { mutableStateOf<StudyTask?>(null) }
+    var openTaskId by rememberSaveable { mutableStateOf<Int?>(null) }
+    var notes by remember { mutableStateOf(database.getAllNotes()) }
+    var notesSprint by remember { mutableStateOf<String?>(null) }
+
+    // Study tip from the web (the last tip is saved for offline use)
+    var tip by remember { mutableStateOf(savedStudyTip(context)) }
+
+    LaunchedEffect(Unit) {
+        val freshTip = withContext(Dispatchers.IO) { fetchStudyTip(context) }
+        if (freshTip != null) {
+            tip = freshTip
+        }
+    }
 
     fun refreshTasks() {
         tasks = database.getTasks()
@@ -262,7 +448,20 @@ fun StudyMateApp(database: StudyMateDatabase) {
 
     fun deleteTask(task: StudyTask) {
         database.deleteTask(task.id)
+        if (openTaskId == task.id) {
+            openTaskId = null
+        }
         refreshTasks()
+    }
+
+    fun saveNote(note: SprintNote) {
+        database.saveNote(note)
+        notes = database.getAllNotes()
+    }
+
+    // The phone back button closes the task details screen
+    BackHandler(enabled = openTaskId != null) {
+        openTaskId = null
     }
 
     MaterialTheme(
@@ -337,12 +536,31 @@ fun StudyMateApp(database: StudyMateDatabase) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(padding)
+                    .padding(padding),
+                contentAlignment = Alignment.TopCenter
             ) {
-                when (selectedTab) {
+              Box(modifier = Modifier.fillMaxHeight().widthIn(max = 700.dp)) {
+                val openTask = tasks.find { it.id == openTaskId }
+
+                if (openTask != null) {
+                    TaskDetailScreen(
+                        task = openTask,
+                        note = notes[openTask.sprint],
+                        onBack = { openTaskId = null },
+                        onToggle = { toggleTask(openTask) },
+                        onEdit = {
+                            editingTask = openTask
+                            showTaskDialog = true
+                        },
+                        onDelete = { deletingTask = openTask }
+                    )
+                } else when (selectedTab) {
 
                     0 -> HomeScreen(
                         tasks = tasks,
+                        tip = tip,
+                        lockEnabled = lockEnabled,
+                        onLockChange = onLockChange,
                         onToggle = { toggleTask(it) },
                         onAdd = {
                             editingTask = null
@@ -352,7 +570,8 @@ fun StudyMateApp(database: StudyMateDatabase) {
                             editingTask = it
                             showTaskDialog = true
                         },
-                        onDelete = { deletingTask = it }
+                        onDelete = { deletingTask = it },
+                        onOpen = { openTaskId = it.id }
                     )
 
                     1 -> ModulesScreen(
@@ -366,13 +585,22 @@ fun StudyMateApp(database: StudyMateDatabase) {
                             editingTask = it
                             showTaskDialog = true
                         },
-                        onDelete = { deletingTask = it }
+                        onDelete = { deletingTask = it },
+                        onOpen = { openTaskId = it.id }
                     )
 
-                    2 -> CalendarScreen(tasks = tasks)
+                    2 -> CalendarScreen(
+                        tasks = tasks,
+                        notes = notes,
+                        onEditNotes = { notesSprint = it },
+                        onOpenTask = { openTaskId = it.id }
+                    )
 
                     3 -> ProgressScreen(tasks = tasks)
+
+                    else -> {}
                 }
+              }
             }
         }
 
@@ -383,6 +611,18 @@ fun StudyMateApp(database: StudyMateDatabase) {
                 onSave = {
                     saveTask(it)
                     showTaskDialog = false
+                }
+            )
+        }
+
+        notesSprint?.let { sprintName ->
+            SprintNotesDialog(
+                sprint = sprintName,
+                existing = notes[sprintName],
+                onDismiss = { notesSprint = null },
+                onSave = {
+                    saveNote(it)
+                    notesSprint = null
                 }
             )
         }
@@ -422,7 +662,11 @@ fun HomeScreen(
     onToggle: (StudyTask) -> Unit,
     onAdd: () -> Unit,
     onEdit: (StudyTask) -> Unit,
-    onDelete: (StudyTask) -> Unit
+    onDelete: (StudyTask) -> Unit,
+    onOpen: (StudyTask) -> Unit = {},
+    tip: String = "",
+    lockEnabled: Boolean = false,
+    onLockChange: (Boolean) -> Unit = {}
 ) {
     val completed = tasks.count { it.completed }
     val pending = tasks.count { !it.completed }
@@ -469,6 +713,50 @@ fun HomeScreen(
                         color = Green,
                         trackColor = Color.LightGray
                     )
+                }
+            }
+        }
+
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = Lavender),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Column(Modifier.padding(14.dp)) {
+                    Text(
+                        "Study tip of the day",
+                        color = Navy,
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(tip, color = TextDark, fontSize = 13.sp)
+                }
+            }
+        }
+
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = White),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("App lock", color = Navy, style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "Ask for fingerprint or phone PIN when the app opens",
+                            color = TextMuted,
+                            fontSize = 12.sp
+                        )
+                    }
+                    Switch(checked = lockEnabled, onCheckedChange = onLockChange)
                 }
             }
         }
@@ -539,7 +827,8 @@ fun HomeScreen(
                 task = task,
                 onToggle = { onToggle(task) },
                 onEdit = { onEdit(task) },
-                onDelete = { onDelete(task) }
+                onDelete = { onDelete(task) },
+                onOpen = { onOpen(task) }
             )
         }
     }
@@ -555,7 +844,8 @@ fun ModulesScreen(
     onToggle: (StudyTask) -> Unit,
     onAdd: () -> Unit,
     onEdit: (StudyTask) -> Unit,
-    onDelete: (StudyTask) -> Unit
+    onDelete: (StudyTask) -> Unit,
+    onOpen: (StudyTask) -> Unit = {}
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize().background(Background),
@@ -589,7 +879,8 @@ fun ModulesScreen(
                     task = task,
                     onToggle = { onToggle(task) },
                     onEdit = { onEdit(task) },
-                    onDelete = { onDelete(task) }
+                    onDelete = { onDelete(task) },
+                    onOpen = { onOpen(task) }
                 )
             }
         }
@@ -615,10 +906,11 @@ fun TaskCard(
     task: StudyTask,
     onToggle: () -> Unit,
     onEdit: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onOpen: () -> Unit = {}
 ) {
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().clickable { onOpen() },
         colors = CardDefaults.cardColors(containerColor = White),
         shape = RoundedCornerShape(14.dp)
     ) {
@@ -676,7 +968,12 @@ fun TaskCard(
 // ============================================================
 
 @Composable
-fun CalendarScreen(tasks: List<StudyTask>) {
+fun CalendarScreen(
+    tasks: List<StudyTask>,
+    notes: Map<String, SprintNote> = emptyMap(),
+    onEditNotes: (String) -> Unit = {},
+    onOpenTask: (StudyTask) -> Unit = {}
+) {
     LazyColumn(
         modifier = Modifier.fillMaxSize().background(Background),
         contentPadding = PaddingValues(16.dp),
@@ -697,13 +994,46 @@ fun CalendarScreen(tasks: List<StudyTask>) {
                 ) {
                     Column(Modifier.padding(14.dp)) {
                         Text(sprint, color = Navy, style = MaterialTheme.typography.titleSmall)
-                        Text("${sprintTasks.size} tasks", color = TextMuted)
+                        val sprintDone = sprintTasks.count { it.completed }
+                        val sprintPercent =
+                            if (sprintTasks.isEmpty()) 0
+                            else sprintDone * 100 / sprintTasks.size
+
+                        Text(
+                            "$sprintDone of ${sprintTasks.size} tasks completed ($sprintPercent%)",
+                            color = TextMuted
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        LinearProgressIndicator(
+                            progress = { sprintPercent / 100f },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = Green
+                        )
+
+                        val note = notes[sprint]
+                        if (note != null && note.review.isNotBlank()) {
+                            Spacer(Modifier.height(6.dp))
+                            Text("Review: ${note.review}", color = TextDark, fontSize = 12.sp)
+                        }
+                        if (note != null && note.feedback.isNotBlank()) {
+                            Text(
+                                "Professor feedback: ${note.feedback}",
+                                color = TextDark,
+                                fontSize = 12.sp
+                            )
+                        }
+
+                        TextButton(onClick = { onEditNotes(sprint) }) {
+                            Icon(Icons.Default.Edit, contentDescription = null)
+                            Text(" Review notes & feedback")
+                        }
                     }
                 }
             }
 
             items(sprintTasks, key = { it.id }) { task ->
                 Card(
+                    modifier = Modifier.fillMaxWidth().clickable { onOpenTask(task) },
                     colors = CardDefaults.cardColors(containerColor = White),
                     shape = RoundedCornerShape(12.dp)
                 ) {
@@ -872,7 +1202,10 @@ fun TaskDialog(
             Text(if (existingTask == null) "Add Study Task" else "Edit Study Task")
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it },
@@ -911,6 +1244,26 @@ fun TaskDialog(
                             onClick = { selectedSprint = sprint }
                         )
                         Text(sprint, fontSize = 12.sp)
+                    }
+                }
+
+                if (existingTask == null) {
+                    val ideas = suggestedTasks[selectedSprint] ?: emptyList()
+
+                    if (ideas.isNotEmpty()) {
+                        Text("Suggested tasks (tap to use)", color = Navy)
+
+                        ideas.forEach { idea ->
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable { title = idea },
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = null)
+                                Text(" $idea", fontSize = 13.sp)
+                            }
+                        }
                     }
                 }
 
@@ -1028,6 +1381,201 @@ fun scheduleStudyReminder(
         ExistingPeriodicWorkPolicy.UPDATE,
         request
     )
+}
+
+// ============================================================
+// TASK DETAILS SCREEN
+// ============================================================
+
+@Composable
+fun TaskDetailScreen(
+    task: StudyTask,
+    note: SprintNote?,
+    onBack: () -> Unit,
+    onToggle: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Background)
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        TextButton(onClick = onBack) {
+            Text("< Back")
+        }
+
+        Text("Task Details", fontSize = 26.sp, color = Navy)
+
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = White),
+            shape = RoundedCornerShape(16.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    task.title,
+                    color = TextDark,
+                    style = MaterialTheme.typography.titleMedium
+                )
+                Text("Module: ${task.module}", color = TextMuted)
+                Text("Sprint: ${task.sprint}", color = TextMuted)
+                Text(
+                    if (task.completed) "Status: Completed" else "Status: Not completed",
+                    color = if (task.completed) Green else Navy
+                )
+                Text(
+                    if (task.deadline.isBlank()) "Deadline: none" else "Deadline: ${task.deadline}",
+                    color = TextMuted
+                )
+            }
+        }
+
+        if (note != null && (note.review.isNotBlank() || note.feedback.isNotBlank())) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = Lavender),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text("Notes for this sprint", color = Navy, style = MaterialTheme.typography.titleSmall)
+                    if (note.review.isNotBlank()) {
+                        Text("Review: ${note.review}", color = TextDark, fontSize = 13.sp)
+                    }
+                    if (note.feedback.isNotBlank()) {
+                        Text("Professor feedback: ${note.feedback}", color = TextDark, fontSize = 13.sp)
+                    }
+                }
+            }
+        }
+
+        Button(onClick = onToggle, modifier = Modifier.fillMaxWidth()) {
+            Text(if (task.completed) "Mark as not completed" else "Mark as completed")
+        }
+
+        OutlinedButton(onClick = onEdit, modifier = Modifier.fillMaxWidth()) {
+            Text("Edit task")
+        }
+
+        OutlinedButton(onClick = onDelete, modifier = Modifier.fillMaxWidth()) {
+            Text("Delete task", color = Color.Red)
+        }
+    }
+}
+
+// ============================================================
+// SPRINT NOTES DIALOG (review notes + professor feedback)
+// ============================================================
+
+@Composable
+fun SprintNotesDialog(
+    sprint: String,
+    existing: SprintNote?,
+    onDismiss: () -> Unit,
+    onSave: (SprintNote) -> Unit
+) {
+    var review by remember { mutableStateOf(existing?.review ?: "") }
+    var feedback by remember { mutableStateOf(existing?.feedback ?: "") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(sprint) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                OutlinedTextField(
+                    value = review,
+                    onValueChange = { review = it },
+                    label = { Text("Sprint review notes") }
+                )
+                OutlinedTextField(
+                    value = feedback,
+                    onValueChange = { feedback = it },
+                    label = { Text("Professor feedback") }
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(SprintNote(sprint, review.trim(), feedback.trim())) }
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+// ============================================================
+// WEB SERVICE: study tip of the day
+// Uses HTTPS only and sends no personal information.
+// ============================================================
+
+const val DEFAULT_TIP = "Plan your week and take one small step today."
+
+fun savedStudyTip(context: Context): String {
+    val prefs = context.getSharedPreferences("StudyMateTips", Context.MODE_PRIVATE)
+    return prefs.getString("saved_tip", DEFAULT_TIP) ?: DEFAULT_TIP
+}
+
+// Call this on a background thread. Returns null if there is no internet.
+fun fetchStudyTip(context: Context): String? {
+    return try {
+        val url = java.net.URL("https://dummyjson.com/quotes/random")
+        val connection = url.openConnection() as java.net.HttpURLConnection
+        connection.requestMethod = "GET"
+        connection.connectTimeout = 5000
+        connection.readTimeout = 5000
+
+        val text = connection.inputStream.bufferedReader().use { it.readText() }
+        connection.disconnect()
+
+        val json = org.json.JSONObject(text)
+        val tip = "\"" + json.getString("quote") + "\" - " + json.getString("author")
+
+        // Save it so the tip is still there when offline
+        context.getSharedPreferences("StudyMateTips", Context.MODE_PRIVATE)
+            .edit()
+            .putString("saved_tip", tip)
+            .apply()
+
+        tip
+    } catch (e: Exception) {
+        null
+    }
+}
+
+@Composable
+fun LockScreen(onUnlock: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Background),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("StudyMate is locked", fontSize = 22.sp, color = Navy)
+            Spacer(Modifier.height(16.dp))
+            Button(onClick = onUnlock) {
+                Text("Unlock")
+            }
+        }
+    }
 }
 
 @Composable
